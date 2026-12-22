@@ -1,0 +1,50 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: hirelens-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-hirelens}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hirelens_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-hirelens}
+    ports:
+      - "${POSTGRES_PORT:-5438}:5432"
+    volumes:
+      - hirelens_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hirelens} -d ${POSTGRES_DB:-hirelens}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: hirelens-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      API_PORT: 8083
+      DATABASE_URL: postgresql://${POSTGRES_USER:-hirelens}:${POSTGRES_PASSWORD:-hirelens_dev}@postgres:5432/${POSTGRES_DB:-hirelens}
+      AUTO_SEED: "true"
+      AI_PROVIDER: ${AI_PROVIDER:-auto}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    ports:
+      - "${API_PORT:-8083}:8083"
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8083}
+    container_name: hirelens-web
+    depends_on:
+      - api
+    ports:
+      - "${WEB_PORT:-3002}:3000"
+
+volumes:
+  hirelens_pgdata:
