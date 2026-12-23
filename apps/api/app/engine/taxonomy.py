@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import re
 from typing import Dict, List, Tuple
 
@@ -215,8 +215,9 @@ def estimate_years_experience(text: str, reference_year: int | None = None) -> f
     Estimate experience years by merging overlapping timeline intervals (preventing double-counting
     concurrent roles) and cross-checking explicit 'X+ years' claims.
     """
-    now_year = reference_year or datetime.utcnow().year
-    now_month = 12 if reference_year else datetime.utcnow().month
+    now_utc = datetime.now(timezone.utc)
+    now_year = reference_year or now_utc.year
+    now_month = 12 if reference_year else now_utc.month
     intervals: List[Tuple[int, int]] = []
 
     for m in _DATE_RANGE_RE.finditer(text):

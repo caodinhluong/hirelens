@@ -1,4 +1,4 @@
-name: CI
+name: HireLens v2.0 CI
 
 on:
   push:
@@ -7,7 +7,8 @@ on:
     branches: [main]
 
 jobs:
-  api-test:
+  api-unit-coverage:
+    name: Layer 1 — Python Engine & Auth Unit Tests (>=90% Coverage)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -17,12 +18,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Python dependencies
-        run: pip install -r requirements.txt
-      - name: Run engine & PDF parsing unit tests
-        run: pytest -v
+          cache: pip
+          cache-dependency-path: apps/api/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: pytest tests/test_engine.py -v --cov=app.engine --cov=app.auth --cov-report=term-missing --cov-fail-under=90
 
-  web-build:
+  web-component-build:
+    name: Layer 2 — Next.js 15 Component Tests & Build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -31,10 +33,75 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-      - name: Install dependencies
-        run: npm install
-      - name: Typecheck
-        run: npm run typecheck
-      - name: Production build
-        run: npm run build
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci
+      - run: npm test
+      - run: npm run build
+
+  pgvector-integration-stress-e2e:
+    name: Layers 3, 4 & 5 — Real pgvector Integration, Stress & Chromium E2E
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: hirelens
+          POSTGRES_PASSWORD: hirelens_dev
+          POSTGRES_DB: hirelens
+        ports:
+          - 5438:5432
+        options: >-
+          --health-cmd="pg_isready -U hirelens -d hirelens"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgresql://hirelens:hirelens_dev@127.0.0.1:5438/hirelens
+      JWT_SECRET: hirelens-ci-jwt-secret
+      API_PORT: 8083
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:8083
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install Python deps
+        working-directory: apps/api
+        run: pip install -r requirements.txt
+
+      - name: Layer 3 — Real pgvector Integration Tests
+        working-directory: apps/api
+        run: pytest tests/test_integration.py -v
+
+      - name: Layer 4 — High-Concurrency Race & Stress Tests
+        working-directory: apps/api
+        run: pytest tests/test_stress.py -v
+
+      - name: Build Next.js & install Chromium for E2E
+        working-directory: apps/web
+        run: |
+          npm ci
+          npx playwright install chromium
+          npm run build
+
+      - name: Layer 5 — Real Browser Full-Stack E2E
+        run: |
+          python -c "import psycopg, os; c=psycopg.connect(os.environ['DATABASE_URL'], autocommit=True); c.execute('TRUNCATE TABLE audit_logs, eval_runs, interviews, stage_history, candidates, jobs, users RESTART IDENTITY CASCADE')"
+          (cd apps/api && uvicorn app.main:app --host 127.0.0.1 --port 8083) &
+          API_PID=$!
+          (cd apps/web && npm run start) &
+          WEB_PID=$!
+          trap "kill $API_PID $WEB_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8083/health && break; sleep 1; done
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3002 >/dev/null && break; sleep 1; done
+          cd apps/web && CHROMIUM_EXECUTABLE_PATH="" npx playwright test

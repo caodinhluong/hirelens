@@ -65,6 +65,7 @@ export function UploadCandidateModal({
             <p className="text-xs text-slate-400">Target Role: {jobTitle}</p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
           >
@@ -75,6 +76,7 @@ export function UploadCandidateModal({
         <div className="mt-4 flex gap-2 rounded-lg bg-slate-950 p-1">
           <button
             type="button"
+            data-testid="upload-mode-file"
             onClick={() => setMode("file")}
             className={`flex-1 rounded-md py-1.5 text-xs font-semibold transition ${
               mode === "file"
@@ -86,6 +88,7 @@ export function UploadCandidateModal({
           </button>
           <button
             type="button"
+            data-testid="upload-mode-text"
             onClick={() => setMode("text")}
             className={`flex-1 rounded-md py-1.5 text-xs font-semibold transition ${
               mode === "text"
@@ -104,6 +107,7 @@ export function UploadCandidateModal({
                 Candidate Name (optional — auto-extracted)
               </label>
               <input
+                data-testid="candidate-name-input"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="e.g. Tran Gia Bao"
@@ -115,6 +119,7 @@ export function UploadCandidateModal({
                 Email (optional — auto-extracted)
               </label>
               <input
+                data-testid="candidate-email-input"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="candidate@domain.dev"
@@ -130,7 +135,7 @@ export function UploadCandidateModal({
                 {file ? file.name : "Click to select PDF or TXT resume (max 5MB)"}
               </span>
               <span className="mt-1 text-[11px] text-slate-500">
-                Parsed server-side via pypdf → taxonomy extraction → 384d pgvector HNSW index
+                Parsed server-side via pypdf → SHA-256 deduplication → 384d pgvector HNSW index
               </span>
               <input
                 type="file"
@@ -145,6 +150,7 @@ export function UploadCandidateModal({
                 Raw Resume Text
               </label>
               <textarea
+                data-testid="candidate-resume-textarea"
                 rows={7}
                 value={resumeText}
                 onChange={(e) => setResumeText(e.target.value)}
@@ -155,7 +161,10 @@ export function UploadCandidateModal({
           )}
 
           {error && (
-            <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+            <p
+              data-testid="upload-error"
+              className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-300"
+            >
               {error}
             </p>
           )}
@@ -170,6 +179,7 @@ export function UploadCandidateModal({
             </button>
             <button
               type="submit"
+              data-testid="submit-candidate-btn"
               disabled={busy}
               className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
             >
@@ -236,6 +246,7 @@ export function CreateJobModal({ onClose, onCreated }: CreateJobModalProps) {
             Create Job Requisition
           </h2>
           <button
+            type="button"
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
           >

@@ -27,12 +27,18 @@ services:
     environment:
       API_PORT: 8083
       DATABASE_URL: postgresql://${POSTGRES_USER:-hirelens}:${POSTGRES_PASSWORD:-hirelens_dev}@postgres:5432/${POSTGRES_DB:-hirelens}
+      JWT_SECRET: ${JWT_SECRET:-hirelens-v2-dev-jwt-secret-change-in-prod}
       AUTO_SEED: "true"
       AI_PROVIDER: ${AI_PROVIDER:-auto}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     ports:
       - "${API_PORT:-8083}:8083"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8083/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   web:
     build:
@@ -42,7 +48,8 @@ services:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8083}
     container_name: hirelens-web
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     ports:
       - "${WEB_PORT:-3002}:3000"
 

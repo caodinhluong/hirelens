@@ -6,6 +6,7 @@ import {
   Award,
   CheckCircle2,
   ClipboardCheck,
+  Lock,
   Play,
   Send,
   Sparkles,
@@ -116,6 +117,8 @@ export default function RubricInterviewPanel({
     setAnswers(next);
   };
 
+  const isGraded = activeInterview?.status === "GRADED";
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-4">
@@ -129,6 +132,8 @@ export default function RubricInterviewPanel({
           </p>
         </div>
         <button
+          type="button"
+          data-testid="start-interview-btn"
           onClick={handleStart}
           disabled={busy}
           className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
@@ -157,11 +162,15 @@ export default function RubricInterviewPanel({
       ) : (
         <>
           {activeInterview.rubric && (
-            <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-5">
+            <div
+              data-testid="rubric-scorecard"
+              className="rounded-xl border border-slate-800 bg-slate-900/80 p-5"
+            >
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
                   <div className="flex items-center gap-2.5">
                     <span
+                      data-testid="rubric-decision-badge"
                       className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold tracking-wide ${
                         DECISION_STYLES[activeInterview.rubric.decision] || ""
                       }`}
@@ -180,7 +189,10 @@ export default function RubricInterviewPanel({
                 </div>
 
                 {activeInterview.rubric.total_fluff_penalty > 0 && (
-                  <div className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  <div
+                    data-testid="fluff-penalty-badge"
+                    className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+                  >
                     <AlertTriangle className="h-4 w-4 shrink-0" />
                     <span>
                       Anti-Fluff Penalty:{" "}
@@ -227,24 +239,28 @@ export default function RubricInterviewPanel({
               Session #{activeInterview.id} • Status:{" "}
               <span className="text-slate-200">{activeInterview.status}</span>
             </span>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => fillPreset("strong")}
-                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20"
-              >
-                <Zap className="h-3 w-3" />
-                Fill Strong Engineering Answers
-              </button>
-              <button
-                type="button"
-                onClick={() => fillPreset("fluff")}
-                className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
-              >
-                <AlertTriangle className="h-3 w-3" />
-                Fill Buzzword Fluff Answers
-              </button>
-            </div>
+            {!isGraded && (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  data-testid="fill-strong-answers-btn"
+                  onClick={() => fillPreset("strong")}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20"
+                >
+                  <Zap className="h-3 w-3" />
+                  Fill Strong Engineering Answers
+                </button>
+                <button
+                  type="button"
+                  data-testid="fill-fluff-answers-btn"
+                  onClick={() => fillPreset("fluff")}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
+                >
+                  <AlertTriangle className="h-3 w-3" />
+                  Fill Buzzword Fluff Answers
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="space-y-4">
@@ -290,12 +306,13 @@ export default function RubricInterviewPanel({
 
                   <textarea
                     rows={3}
+                    disabled={isGraded}
                     value={answers[q.id] ?? ""}
                     onChange={(e) =>
                       setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
                     }
                     placeholder="Enter candidate response (include concrete tools, numbers, and trade-offs)..."
-                    className="mt-3 w-full rounded-lg border border-slate-700/80 bg-slate-950 p-3 text-xs leading-relaxed text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                    className="mt-3 w-full rounded-lg border border-slate-700/80 bg-slate-950 p-3 text-xs leading-relaxed text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-70"
                   />
 
                   {graded && (
@@ -339,12 +356,18 @@ export default function RubricInterviewPanel({
 
           <div className="flex justify-end">
             <button
+              type="button"
+              data-testid="submit-interview-btn"
               onClick={handleSubmit}
-              disabled={busy}
-              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+              disabled={busy || isGraded}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-40"
             >
-              <Send className="h-3.5 w-3.5" />
-              {busy ? "Grading Rubric..." : "Grade Responses with Rubric"}
+              {isGraded ? <Lock className="h-3.5 w-3.5" /> : <Send className="h-3.5 w-3.5" />}
+              {isGraded
+                ? "Session Finalized (Locked)"
+                : busy
+                  ? "Grading Rubric..."
+                  : "Grade Responses with Rubric"}
             </button>
           </div>
         </>

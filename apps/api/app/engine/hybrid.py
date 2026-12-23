@@ -3,12 +3,19 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from typing import Dict, Iterable, List, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence
 
 from app.config import settings
 from app.engine.taxonomy import SKILL_TAXONOMY, extract_skills_with_evidence, normalize_skill_list
 
 EMBEDDING_DIM = settings.EMBEDDING_DIM  # 384
+
+DEFAULT_WEIGHTS: Dict[str, float] = {
+    "must_have": 45.0,
+    "hybrid_rrf": 25.0,
+    "experience": 15.0,
+    "nice_to_have": 15.0,
+}
 
 # Partition the 384-dim unit hypersphere into interpretable + dense hashed subspaces:
 # [0..63]: Canonical skill axes (strong semantic anchor so synonyms collapse to identical directions)
@@ -37,6 +44,24 @@ _STOPWORDS = {
 }
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9+#.-]{1,24}")
+
+
+def validate_weights(weights: Optional[Dict[str, float]]) -> Dict[str, float]:
+    if not weights:
+        return dict(DEFAULT_WEIGHTS)
+    required = set(DEFAULT_WEIGHTS.keys())
+    if set(weights.keys()) != required:
+        raise ValueError(f"Scoring weights must contain exact keys: {sorted(required)}")
+    parsed: Dict[str, float] = {}
+    for k in DEFAULT_WEIGHTS:
+        val = float(weights[k])
+        if val < 0.0 or val > 100.0:
+            raise ValueError(f"Weight '{k}' must be between 0 and 100")
+        parsed[k] = round(val, 2)
+    total = sum(parsed.values())
+    if abs(total - 100.0) > 0.05:
+        raise ValueError(f"Scoring weights must sum to 100.0 (got {total:.2f})")
+    return parsed
 
 
 def _hash_slot(feature: str, offset: int, width: int) -> tuple[int, float]:
@@ -136,14 +161,16 @@ def score_candidate_fit(
     cosine_sim: float,
     fts_raw_score: float,
     rrf_k: int = 60,
+    weights: Optional[Dict[str, float]] = None,
 ) -> Dict[str, object]:
     """
-    Explainable weighted candidate scoring model:
-      - 45% Must-Have Skill Coverage
-      - 25% Hybrid Retrieval Signal (60% RRF rank fusion + 40% direct cosine similarity)
-      - 15% Experience Alignment
-      - 15% Nice-to-Have Skill Bonus
+    Explainable weighted candidate scoring model (default 45/25/15/15, customizable per job):
+      - must_have: Must-Have Skill Coverage
+      - hybrid_rrf: Hybrid Retrieval Signal (55% RRF rank fusion + 45% direct cosine similarity)
+      - experience: Experience Alignment
+      - nice_to_have: Nice-to-Have Skill Bonus
     """
+    w = validate_weights(weights)
     must_list = normalize_skill_list(list(must_have_skills))
     nice_list = normalize_skill_list(list(nice_to_have_skills))
     cand_set = {s.lower(): s for s in normalize_skill_list(list(candidate_skills))}
@@ -166,19 +193,19 @@ def score_candidate_fit(
     rrf_raw = compute_rrf(fts_rank, vector_rank, k=rrf_k)
     rrf_norm = normalize_rrf_to_100(rrf_raw, k=rrf_k)
     cosine_pct = round(max(0.0, min(1.0, cosine_sim)) * 100.0, 1)
-    # Blend RRF position with absolute semantic similarity so a weak pool doesn't artificially inflate #1 to 100
     hybrid_signal = round(0.55 * rrf_norm + 0.45 * cosine_pct, 1)
 
     composite = round(
-        0.45 * must_pct
-        + 0.25 * hybrid_signal
-        + 0.15 * exp_pct
-        + 0.15 * nice_pct,
+        (w["must_have"] / 100.0) * must_pct
+        + (w["hybrid_rrf"] / 100.0) * hybrid_signal
+        + (w["experience"] / 100.0) * exp_pct
+        + (w["nice_to_have"] / 100.0) * nice_pct,
         1,
     )
 
     return {
         "composite_score": composite,
+        "weights": w,
         "breakdown": {
             "must_have_score": round(must_pct, 1),
             "hybrid_rrf_score": hybrid_signal,

@@ -1,3 +1,27 @@
+export type UserRole = "INTERVIEWER" | "RECRUITER" | "HIRING_MANAGER";
+
+export type StageName =
+  | "NEW"
+  | "SCREENING"
+  | "INTERVIEW"
+  | "OFFER"
+  | "HIRED"
+  | "REJECTED";
+
+export interface UserProfile {
+  id: number;
+  email: string;
+  full_name: string;
+  role: UserRole;
+}
+
+export interface ScoringWeights {
+  must_have: number;
+  hybrid_rrf: number;
+  experience: number;
+  nice_to_have: number;
+}
+
 export interface Job {
   id: number;
   slug: string;
@@ -8,6 +32,7 @@ export interface Job {
   description: string;
   must_have_skills: string[];
   nice_to_have_skills: string[];
+  weights: ScoringWeights;
   candidate_count?: number;
   created_at: string;
 }
@@ -41,6 +66,9 @@ export interface RankedCandidate {
   rank: number;
   full_name: string;
   email: string;
+  blind_alias: string;
+  blind_mode?: boolean;
+  stage: StageName;
   source_filename: string;
   years_experience: number;
   extracted_skills: string[];
@@ -60,6 +88,8 @@ export interface RankingResponse {
   job: Job;
   search_mode: string;
   query: string | null;
+  blind_mode: boolean;
+  stage_counts: Record<string, number>;
   rrf_k: number;
   candidates: RankedCandidate[];
 }
@@ -69,6 +99,15 @@ export interface EvidenceQuote {
   matched_term: string;
   start: number;
   end: number;
+}
+
+export interface StageHistoryItem {
+  id: number;
+  from_stage: StageName;
+  to_stage: StageName;
+  note: string;
+  actor_email: string;
+  created_at: string;
 }
 
 export interface ScreeningQuestion {
@@ -138,6 +177,9 @@ export interface CandidateDetailResponse {
     job_id: number;
     full_name: string;
     email: string;
+    blind_alias: string;
+    blind_mode?: boolean;
+    stage: StageName;
     source_filename: string;
     resume_text: string;
     years_experience: number;
@@ -147,5 +189,61 @@ export interface CandidateDetailResponse {
     ranking: RankedCandidate;
   };
   job: Job;
+  stage_history: StageHistoryItem[];
   interviews: InterviewRecord[];
+}
+
+export interface CompareResponse {
+  job: Job;
+  blind_mode: boolean;
+  candidates: RankedCandidate[];
+  skill_matrix: Array<{
+    skill: string;
+    required: boolean;
+    coverage: Record<string, boolean>;
+  }>;
+  highlights: {
+    top_composite_id: number;
+    top_experience_id: number;
+    top_semantic_id: number;
+  };
+}
+
+export interface EvalRun {
+  id: number;
+  triggered_by: string;
+  dataset_size: number;
+  rrf_k: number;
+  fts_mrr: number;
+  vector_mrr: number;
+  hybrid_mrr: number;
+  hybrid_recall_at_3: number;
+  hybrid_ndcg_at_3: number;
+  fluff_separation_delta: number;
+  passed_quality_gate: boolean;
+  details: {
+    strong_rubric_score?: number;
+    fluff_rubric_score?: number;
+    per_query?: Array<{
+      query: string;
+      relevant: string[];
+      top_3_hybrid: string[];
+      fts_rr: number;
+      vector_rr: number;
+      hybrid_rr: number;
+      recall_at_3: number;
+      ndcg_at_3: number;
+    }>;
+  };
+  created_at: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  actor_email: string;
+  actor_role: string;
+  action: string;
+  entity_id: string | null;
+  summary: string;
+  created_at: string;
 }

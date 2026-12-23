@@ -4,13 +4,15 @@ import json
 import re
 import time
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List, Optional
 
 import psycopg
 from psycopg.rows import dict_row
 
+from app.auth import AuthUser, hash_password
 from app.config import settings
-from app.engine.hybrid import embed_text, to_pgvector_literal
+from app.engine.hybrid import DEFAULT_WEIGHTS, embed_text, to_pgvector_literal
+from app.engine.pipeline import compute_resume_sha256, make_blind_alias
 from app.engine.taxonomy import (
     estimate_years_experience,
     extract_skills_with_evidence,
@@ -36,6 +38,22 @@ def get_conn() -> Iterator[psycopg.Connection]:
         conn.close()
 
 
+def write_audit(
+    conn: psycopg.Connection,
+    user: AuthUser,
+    action: str,
+    summary: str,
+    entity_id: Optional[str] = None,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO audit_logs (actor_email, actor_role, action, entity_id, summary)
+        VALUES (%s, %s, %s, %s, %s)
+        """,
+        (user.email, user.role, action, entity_id, summary),
+    )
+
+
 def init_db(retries: int = 20, delay_sec: float = 1.0) -> None:
     last_err: Exception | None = None
     for _ in range(retries):
@@ -49,8 +67,18 @@ def init_db(retries: int = 20, delay_sec: float = 1.0) -> None:
     else:
         raise RuntimeError(f"Could not connect to PostgreSQL: {last_err}")
 
+    default_weights_json = json.dumps(DEFAULT_WEIGHTS)
     ddl = f"""
     CREATE EXTENSION IF NOT EXISTS vector;
+
+    CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        full_name TEXT NOT NULL,
+        role TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
 
     CREATE TABLE IF NOT EXISTS jobs (
         id SERIAL PRIMARY KEY,
@@ -62,9 +90,12 @@ def init_db(retries: int = 20, delay_sec: float = 1.0) -> None:
         description TEXT NOT NULL,
         must_have_skills TEXT[] NOT NULL,
         nice_to_have_skills TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+        weights_json JSONB NOT NULL DEFAULT '{default_weights_json}'::jsonb,
         embedding vector({settings.EMBEDDING_DIM}) NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    ALTER TABLE jobs ADD COLUMN IF NOT EXISTS weights_json JSONB NOT NULL DEFAULT '{default_weights_json}'::jsonb;
 
     CREATE TABLE IF NOT EXISTS candidates (
         id SERIAL PRIMARY KEY,
@@ -73,6 +104,9 @@ def init_db(retries: int = 20, delay_sec: float = 1.0) -> None:
         email TEXT NOT NULL,
         source_filename TEXT NOT NULL DEFAULT 'resume.txt',
         resume_text TEXT NOT NULL,
+        resume_sha256 TEXT,
+        blind_alias TEXT,
+        stage TEXT NOT NULL DEFAULT 'NEW',
         years_experience REAL NOT NULL DEFAULT 0.0,
         extracted_skills TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
         evidence_json JSONB NOT NULL DEFAULT '{{}}'::jsonb,
@@ -83,10 +117,30 @@ def init_db(retries: int = 20, delay_sec: float = 1.0) -> None:
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    ALTER TABLE candidates ADD COLUMN IF NOT EXISTS resume_sha256 TEXT;
+    ALTER TABLE candidates ADD COLUMN IF NOT EXISTS blind_alias TEXT;
+    ALTER TABLE candidates ADD COLUMN IF NOT EXISTS stage TEXT NOT NULL DEFAULT 'NEW';
+
     CREATE INDEX IF NOT EXISTS idx_candidates_job_id ON candidates(job_id);
+    CREATE INDEX IF NOT EXISTS idx_candidates_stage ON candidates(job_id, stage);
     CREATE INDEX IF NOT EXISTS idx_candidates_search_tsv ON candidates USING GIN (search_tsv);
     CREATE INDEX IF NOT EXISTS idx_candidates_embedding_hnsw
         ON candidates USING hnsw (embedding vector_cosine_ops);
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_candidates_job_resume_sha256
+        ON candidates (job_id, resume_sha256)
+        WHERE resume_sha256 IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS stage_history (
+        id SERIAL PRIMARY KEY,
+        candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+        from_stage TEXT NOT NULL,
+        to_stage TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        actor_email TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_stage_history_candidate ON stage_history(candidate_id, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS interviews (
         id SERIAL PRIMARY KEY,
@@ -103,11 +157,45 @@ def init_db(retries: int = 20, delay_sec: float = 1.0) -> None:
     );
 
     CREATE INDEX IF NOT EXISTS idx_interviews_candidate_id ON interviews(candidate_id);
+
+    CREATE TABLE IF NOT EXISTS eval_runs (
+        id SERIAL PRIMARY KEY,
+        triggered_by TEXT NOT NULL,
+        dataset_size INTEGER NOT NULL,
+        rrf_k INTEGER NOT NULL,
+        fts_mrr REAL NOT NULL,
+        vector_mrr REAL NOT NULL,
+        hybrid_mrr REAL NOT NULL,
+        hybrid_recall_at_3 REAL NOT NULL,
+        hybrid_ndcg_at_3 REAL NOT NULL,
+        fluff_separation_delta REAL NOT NULL,
+        passed_quality_gate BOOLEAN NOT NULL DEFAULT TRUE,
+        details_json JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+        id SERIAL PRIMARY KEY,
+        actor_email TEXT NOT NULL,
+        actor_role TEXT NOT NULL,
+        action TEXT NOT NULL,
+        entity_id TEXT,
+        summary TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
     """
 
     with get_conn() as conn:
         conn.execute(ddl)
 
+
+DEMO_USERS = [
+    ("manager@hirelens.dev", "Le Minh Quan (Hiring Manager)", "HIRING_MANAGER", "Manager@2026"),
+    ("recruiter@hirelens.dev", "Tran Mai Anh (Tech Recruiter)", "RECRUITER", "Recruiter@2026"),
+    ("interviewer@hirelens.dev", "Pham Duc Duy (Staff Interviewer)", "INTERVIEWER", "Interviewer@2026"),
+]
 
 DEMO_JOBS: List[Dict[str, Any]] = [
     {
@@ -146,6 +234,7 @@ DEMO_CANDIDATES: Dict[str, List[Dict[str, Any]]] = {
             "full_name": "Nguyen Minh Tuan",
             "email": "minhtuan.nguyen@example.dev",
             "source_filename": "nguyen-minh-tuan-senior-go.pdf",
+            "stage": "INTERVIEW",
             "resume_text": (
                 "Nguyen Minh Tuan\nminhtuan.nguyen@example.dev | Ho Chi Minh City\n"
                 "Senior Backend & Platform Engineer with 6+ years building distributed Go services and high-throughput fintech systems.\n\n"
@@ -166,6 +255,7 @@ DEMO_CANDIDATES: Dict[str, List[Dict[str, Any]]] = {
             "full_name": "Tran Hoang Nam",
             "email": "hoangnam.tran@example.dev",
             "source_filename": "tran-hoang-nam-backend.pdf",
+            "stage": "SCREENING",
             "resume_text": (
                 "Tran Hoang Nam\nhoangnam.tran@example.dev | Hanoi\n"
                 "Backend Engineer with 4 years experience scaling API microservices and SQL databases.\n\n"
@@ -183,6 +273,7 @@ DEMO_CANDIDATES: Dict[str, List[Dict[str, Any]]] = {
             "full_name": "Le Quoc Bao",
             "email": "quocbao.le@example.dev",
             "source_filename": "le-quoc-bao-sre-python.pdf",
+            "stage": "NEW",
             "resume_text": (
                 "Le Quoc Bao\nquocbao.le@example.dev | Da Nang\n"
                 "DevOps & Python Backend Engineer (5 years experience) specializing in cloud automation and observability.\n\n"
@@ -199,6 +290,7 @@ DEMO_CANDIDATES: Dict[str, List[Dict[str, Any]]] = {
             "full_name": "Pham Thao Vy",
             "email": "thaovy.pham@example.dev",
             "source_filename": "pham-thao-vy-frontend.pdf",
+            "stage": "NEW",
             "resume_text": (
                 "Pham Thao Vy\nthaovy.pham@example.dev | Ho Chi Minh City\n"
                 "Creative Frontend Developer with 2 years experience crafting responsive web interfaces.\n\n"
@@ -215,6 +307,7 @@ DEMO_CANDIDATES: Dict[str, List[Dict[str, Any]]] = {
             "full_name": "Vo Gia Huy",
             "email": "giahuy.vo@example.dev",
             "source_filename": "vo-gia-huy-staff-ai.pdf",
+            "stage": "INTERVIEW",
             "resume_text": (
                 "Vo Gia Huy\ngiahuy.vo@example.dev | Ho Chi Minh City\n"
                 "Staff AI & Full-Stack Engineer with 6 years experience shipping LLM/RAG products and high-polish web apps.\n\n"
@@ -232,6 +325,7 @@ DEMO_CANDIDATES: Dict[str, List[Dict[str, Any]]] = {
             "full_name": "Dang Thu Ha",
             "email": "thuha.dang@example.dev",
             "source_filename": "dang-thu-ha-ml-python.pdf",
+            "stage": "SCREENING",
             "resume_text": (
                 "Dang Thu Ha\nthuha.dang@example.dev | Hanoi\n"
                 "Machine Learning & Backend Engineer with 5 years experience in NLP, embeddings, and Python APIs.\n\n"
@@ -248,6 +342,7 @@ DEMO_CANDIDATES: Dict[str, List[Dict[str, Any]]] = {
             "full_name": "Bui Duc Anh",
             "email": "ducanh.bui@example.dev",
             "source_filename": "bui-duc-anh-fullstack-ts.pdf",
+            "stage": "NEW",
             "resume_text": (
                 "Bui Duc Anh\nducanh.bui@example.dev | Da Nang\n"
                 "Full-Stack TypeScript Engineer with 4 years building SaaS applications.\n\n"
@@ -278,13 +373,37 @@ def build_job_embedding_text(
     )
 
 
+def seed_demo_users(conn: psycopg.Connection) -> None:
+    for email, full_name, role, password in DEMO_USERS:
+        existing = conn.execute("SELECT 1 FROM users WHERE email = %s", (email,)).fetchone()
+        if not existing:
+            conn.execute(
+                """
+                INSERT INTO users (email, full_name, role, password_hash)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (email, full_name, role, hash_password(password)),
+            )
+
+
 def seed_demo_data() -> None:
     if not settings.AUTO_SEED:
         return
 
     with get_conn() as conn:
+        seed_demo_users(conn)
         existing = conn.execute("SELECT COUNT(*) AS cnt FROM jobs").fetchone()
         if existing and int(existing["cnt"]) > 0:
+            # Backfill v1 rows missing sha256/blind_alias if upgrading in place
+            stale = conn.execute(
+                "SELECT id, resume_text FROM candidates WHERE resume_sha256 IS NULL OR blind_alias IS NULL"
+            ).fetchall()
+            for r in stale:
+                sha = compute_resume_sha256(str(r["resume_text"]))
+                conn.execute(
+                    "UPDATE candidates SET resume_sha256 = %s, blind_alias = %s WHERE id = %s",
+                    (sha, make_blind_alias(sha), r["id"]),
+                )
             return
 
         for job_def in DEMO_JOBS:
@@ -296,8 +415,8 @@ def seed_demo_data() -> None:
             )
             row = conn.execute(
                 """
-                INSERT INTO jobs (slug, title, department, location, min_years, description, must_have_skills, nice_to_have_skills, embedding)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+                INSERT INTO jobs (slug, title, department, location, min_years, description, must_have_skills, nice_to_have_skills, weights_json, embedding)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::vector)
                 RETURNING id
                 """,
                 (
@@ -309,6 +428,7 @@ def seed_demo_data() -> None:
                     job_def["description"],
                     must_norm,
                     nice_norm,
+                    json.dumps(DEFAULT_WEIGHTS),
                     to_pgvector_literal(job_vec),
                 ),
             ).fetchone()
@@ -318,13 +438,19 @@ def seed_demo_data() -> None:
                 skills, evidence = extract_skills_with_evidence(cand["resume_text"])
                 years = estimate_years_experience(cand["resume_text"])
                 cand_vec = embed_text(cand["resume_text"], explicit_skills=skills)
-                conn.execute(
+                sha = compute_resume_sha256(cand["resume_text"])
+                alias = make_blind_alias(sha)
+                stage = cand.get("stage", "NEW")
+
+                c_row = conn.execute(
                     """
                     INSERT INTO candidates (
                         job_id, full_name, email, source_filename, resume_text,
+                        resume_sha256, blind_alias, stage,
                         years_experience, extracted_skills, evidence_json, embedding
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::vector)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::vector)
+                    RETURNING id
                     """,
                     (
                         job_id,
@@ -332,12 +458,32 @@ def seed_demo_data() -> None:
                         cand["email"],
                         cand["source_filename"],
                         cand["resume_text"],
+                        sha,
+                        alias,
+                        stage,
                         years,
                         skills,
                         json.dumps(evidence),
                         to_pgvector_literal(cand_vec),
                     ),
-                )
+                ).fetchone()
+
+                if stage != "NEW":
+                    conn.execute(
+                        """
+                        INSERT INTO stage_history (candidate_id, from_stage, to_stage, note, actor_email)
+                        VALUES (%s, 'NEW', %s, 'Initial seeded pipeline stage', 'recruiter@hirelens.dev')
+                        """,
+                        (c_row["id"], stage),
+                    )
+
+        conn.execute(
+            """
+            INSERT INTO audit_logs (actor_email, actor_role, action, entity_id, summary)
+            VALUES ('manager@hirelens.dev', 'HIRING_MANAGER', 'TERMINAL_SEED', 'HIRELENS-V2',
+                    'Seeded 2 engineering requisitions and 7 pgvector-indexed candidates')
+            """
+        )
 
 
 def unique_job_slug(conn: psycopg.Connection, title: str) -> str:

@@ -8,6 +8,10 @@ class Settings:
         "postgresql://hirelens:hirelens_dev@localhost:5438/hirelens",
     )
     AUTO_SEED: bool = os.getenv("AUTO_SEED", "true").lower() == "true"
+    JWT_SECRET: str = os.getenv(
+        "JWT_SECRET",
+        "hirelens-v2-dev-jwt-secret-change-in-prod",
+    )
     AI_PROVIDER: str = os.getenv("AI_PROVIDER", "auto")
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")

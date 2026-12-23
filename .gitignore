@@ -1,12 +1,14 @@
 node_modules/
 .next/
-out/
 dist/
+.venv/
 __pycache__/
 *.pyc
 .pytest_cache/
-.venv/
-venv/
+.coverage
+htmlcov/
+test-results/
+playwright-report/
 .env
 .env.local
 *.log
